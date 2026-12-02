@@ -111,7 +111,8 @@ type Deployer struct {
 
 	exposer deployer.Exposer
 
-	autoscaledReplicas bool
+	autoscaledReplicas  bool
+	requireReadyReplica bool
 }
 
 func NewDeployer(opts ...DeployerOpt) *Deployer {
@@ -138,6 +139,15 @@ func WithDeployerVerbose(verbose bool) DeployerOpt {
 func WithAutoscaledReplicas(autoscaledReplicas bool) DeployerOpt {
 	return func(d *Deployer) {
 		d.autoscaledReplicas = autoscaledReplicas
+	}
+}
+
+// WithRequireReadyReplica refuses a settled zero-replica Deployment during the
+// readiness wait so callers holding a replica prove a pod of the new revision
+// became ready before allowing scale-to-zero (#4118).
+func WithRequireReadyReplica(require bool) DeployerOpt {
+	return func(d *Deployer) {
+		d.requireReadyReplica = require
 	}
 }
 
@@ -261,17 +271,34 @@ func (d *Deployer) Deploy(ctx context.Context, f fn.Function) (fn.DeploymentResu
 			return fn.DeploymentResult{}, fmt.Errorf("failed to generate service resources: %w", err)
 		}
 
-		// Preserve resource version for update
-		deployment.ResourceVersion = existingDeployment.ResourceVersion
-
-		if err := preserveDeploymentSelector(existingDeployment, deployment, f.Name); err != nil {
-			return fn.DeploymentResult{}, err
-		}
-		if d.autoscaledReplicas {
-			preserveAutoscaledReplicas(existingDeployment, deployment, f)
-		}
-
-		if _, err = deploymentClient.Update(ctx, deployment, metav1.UpdateOptions{}); err != nil {
+		// An HPA scale between the Get and the Update returns a 409.
+		live := existingDeployment
+		firstAttempt := true
+		err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			if !firstAttempt {
+				var getErr error
+				live, getErr = deploymentClient.Get(ctx, f.Name, metav1.GetOptions{})
+				if getErr != nil {
+					return getErr
+				}
+				// The Service's owner reference belongs to the original Deployment.
+				if live.UID != existingDeployment.UID {
+					return fmt.Errorf("deployment %q was replaced during update", f.Name)
+				}
+			}
+			firstAttempt = false
+			desired := deployment.DeepCopy()
+			desired.ResourceVersion = live.ResourceVersion
+			if err := preserveDeploymentSelector(live, desired, f.Name); err != nil {
+				return err
+			}
+			if d.autoscaledReplicas {
+				preserveAutoscaledReplicas(live, desired, f)
+			}
+			_, updateErr := deploymentClient.Update(ctx, desired, metav1.UpdateOptions{})
+			return updateErr
+		})
+		if err != nil {
 			return fn.DeploymentResult{}, fmt.Errorf("failed to update deployment: %w", err)
 		}
 
@@ -332,7 +359,7 @@ func (d *Deployer) Deploy(ctx context.Context, f fn.Function) (fn.DeploymentResu
 		}
 	}
 
-	if err := WaitForDeploymentAvailable(ctx, clientset, namespace, f.Name, DefaultWaitingTimeout); err != nil {
+	if err := waitForDeploymentAvailable(ctx, clientset, namespace, f.Name, DefaultWaitingTimeout, !d.requireReadyReplica); err != nil {
 		return fn.DeploymentResult{}, fmt.Errorf("deployment did not become ready: %w", err)
 	}
 
