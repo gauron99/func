@@ -59,12 +59,8 @@ LDFLAGS += -X knative.dev/func/pkg/k8s.TarImage=$(FUNC_UTILS_IMG)
 LDFLAGS += -X knative.dev/func/pkg/pipelines/tekton.FuncUtilImage=$(FUNC_UTILS_IMG)
 endif
 
-# Override the bundle and images the Tekton tasks run; the defaults are the
-# vars in pkg/pipelines/tekton/tasks.go.
-GIT_CLONE_BUNDLE ?=
-ifneq ($(GIT_CLONE_BUNDLE),)
-LDFLAGS += -X knative.dev/func/pkg/pipelines/tekton.GitCloneBundle=$(GIT_CLONE_BUNDLE)
-endif
+# Override the images the Tekton tasks run; the defaults are the vars in
+# pkg/pipelines/tekton/tasks.go.
 GIT_INIT_IMG ?=
 ifneq ($(GIT_INIT_IMG),)
 LDFLAGS += -X knative.dev/func/pkg/pipelines/tekton.GitInitImage=$(GIT_INIT_IMG)
@@ -125,7 +121,7 @@ check: check-lint check-build-tags check-goimports check-misspell check-whitespa
 
 .PHONY: check-lint
 check-lint: $(BIN_GOLANGCI_LINT) ## Run golangci-lint
-	$(BIN_GOLANGCI_LINT) run --timeout 600s
+	$(BIN_GOLANGCI_LINT) run --timeout 300s
 
 # cmd/func-util/main.go is behind "exclude_graphdriver_btrfs || !cgo", so the
 # default build context compiles only socat.go and every other check in this
