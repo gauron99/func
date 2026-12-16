@@ -9,7 +9,6 @@ import (
 	"net"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -114,7 +113,11 @@ func runWithVolumeMounted(ctx context.Context, podImage string, podCommand []str
 
 	pods := client.CoreV1().Pods(namespace)
 
+	// Delete the pod even when ctx is canceled, so an interrupted upload does
+	// not leave it running with the volume mounted.
 	defer func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
 		_ = pods.Delete(ctx, podName, metav1.DeleteOptions{})
 	}()
 
@@ -288,7 +291,7 @@ func ListPersistentVolumeClaimsNamesIfConnected(ctx context.Context, namespaceOv
 		}
 
 		// connection refused
-		if errors.Is(err, syscall.ECONNREFUSED) {
+		if isConnectionRefused(err) {
 			return []string{}, nil
 		}
 
